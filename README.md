@@ -11,24 +11,25 @@ You can find it in the Git history (commit `ffda55d`).
 | Test | Result |
 | --- | --- |
 | Unit test of the telegram logic | Passed |
-| Compilation with ESPHome 2026.10.2 | Passed |
+| Compilation with ESPHome 2026.10.2 and 2026.11.2 | Passed |
 | Bench test with a simulated KNXgate (ESP-01, MQTT and Home Assistant API) | Passed |
-| Operation on a real bus | Not done |
-
-NOTE: The serial timing comes from the Arduino firmware. It is not yet confirmed on a KNXgate.
+| Operation on a Vimar By-me bus with a KNXgate: switches, relay state query, restore after a restart | Passed |
+| Scene and double tap on a real bus | Not yet seen |
 
 ## Functions
 
 - Each ON/OFF group address is a switch in Home Assistant.
 - The component reads the telegrams on the bus and updates the state of the switches.
 - At the start, the component asks the relays for their state (Vimar relay state query). Only for the switches that have `state_device` and `state_index`.
-- A binary sensor detects a double tap on a group address.
+- After a restart, a switch shows its last state until the real state is known.
 - A binary sensor detects the activation of a scene.
+- A binary sensor detects a double tap: two equal ON or OFF commands, or two activations of a scene.
 - MQTT is optional. The topic layout is the same as the layout of the Arduino firmware. You set the start of the topics (the prefix).
 - MQTT diagnostic commands: bus trace, test telegrams, counters and a list of the unknown group addresses.
 - The ESPHome log shows the telegrams and the group addresses that are not in the configuration.
 
-The component cannot send scenes. The dimming address of a dimmer and shutters are not supported. The component ignores their telegrams.
+The component cannot send scenes.
+The component does not support the dimming address of a dimmer and shutters. It ignores their telegrams.
 
 ## Hardware
 
@@ -44,10 +45,13 @@ You need the ESPHome Device Builder add-on, version 2026.10.0 or later.
 2. Copy the content of `knxgate_configuration.yaml` into the new configuration.
 3. Change `name` in `esphome` and `topic_prefix` in `mqtt`, if necessary.
 4. Add the keys in the table below to the secrets (**Secrets** in the top right corner).
-5. Change the list of switches. Refer to [Group addresses](#group-addresses).
+5. Change the lists `switches` and `scenes` in `knxgate`. Refer to [Switches and scenes](#switches-and-scenes).
 6. Click **Install**.
 
 The configuration gets the component from GitHub (`github://lorenzo-deluca/EspKNXMQTT`).
+ESPHome keeps a copy of the component and gets a new copy once a day (`refresh`).
+To use a new version of the component immediately, set `refresh: 0s` in `external_components`.
+If you do not, ESPHome can show errors for options that the old copy does not know.
 
 | Key | Content |
 | --- | --- |
@@ -118,10 +122,13 @@ If you do not, the log goes to the KNXgate and causes incorrect commands.
 | `read_on_start` | No | `true` (default): at the start, send a state query to the relay of each switch that has `state_device` and `state_index`. The reply sets the state of the switch. |
 
 The component sends one state query for each switch with a relay. There are three read commands to the KNXgate between two queries.
-A switch without `state_device` stays unknown until a telegram for its group address comes from the bus.
+If the reply does not come, the switch keeps its last state until a telegram for its group address comes from the bus.
 
 The state query is a Vimar property read to the physical address of the actuator (object 0, property 0xCA, one element).
-The actuator replies with the state of one relay. A read request to the group address does not give the state on a Vimar bus.
+A property read to the group address does not give a reply.
+
+NOTE: The gateway sends its telegrams from the physical address 1.0.11 (`100B`), the same as the Arduino firmware.
+On a bus where a device has this address, the state query of that device still operates.
 
 ### MQTT prefix
 
@@ -169,28 +176,38 @@ knxgate:
 | `name` | Yes | Name of the switch in Home Assistant. |
 | `address` | Yes | Group address: four hexadecimal digits in quotation marks. |
 | `state_device` | No | Physical address of the actuator that drives the group, for example `"1006"` for 1.0.6. Four hexadecimal digits in quotation marks. |
-| `state_index` | With `state_device` | Index of the relay in the actuator, `0x000` to `0xFFF`, for example `0x009`. |
+| `state_index` | With `state_device` | Position of the relay state in property 0xCA of the actuator, `0x000` to `0xFFF`, for example `0x009`. |
 | `double_tap_on` | No | Binary sensor for a double tap of the ON command. Give the options of an ESPHome binary sensor, for example `name`. |
 | `double_tap_off` | No | Binary sensor for a double tap of the OFF command. |
 
-To find `state_device` and `state_index`, use the bus trace while a configuration tool reads the relay state.
-The query is `B0 <source> <device> 05 03 D5 00 CA 1i ii <checksum>`. `<device>` is `state_device`. `i ii` is `state_index`.
-You can test the values with the `state` command. Refer to [Diagnostics](#diagnostics).
+To find `state_device` and `state_index`:
+
+1. `state_device` is the physical address of the relay module. Module 1.0.N has the address `0x1000 + N`, for example `"1006"` for module 6 and `"1017"` for module 23.
+2. Property 0xCA is a table of bytes. Only one byte is the relay state. On a Vimar bus, the light modules had the state at `0x009`, and two other modules at `0x001`.
+3. To find the position, read the positions `000` to `00F` with the `state` command. Refer to [Diagnostics](#diagnostics).
+4. Switch the group ON and read again. Switch the group OFF and read again.
+5. The position that is `01` for ON and `00` for OFF is `state_index`.
+
+Positions that change together with the relay can also be the state of the local buttons. If two positions change, compare with a module that has no local button.
+A configuration tool shows the query in the bus trace: `B0 <source> <device> 05 03 D5 00 CA 1i ii <checksum>`. `i ii` is `state_index`.
 
 You can also use all the options of an ESPHome switch.
 To use a different MQTT topic, set `state_topic` or `command_topic`.
 
 After a restart, the switch shows its last state (`restore_mode`, default `RESTORE_DEFAULT_OFF`).
 The component does not send a telegram for this state. The relay state query or a telegram from the bus then gives the real state.
-On an ESP8266 the last state is kept in the RTC memory, which a power failure clears.
-To keep it after a power failure, set `restore_from_flash: true` in `esp8266`.
+
+On an ESP8266, ESPHome keeps the last state in the RTC memory. A power failure clears it.
+To keep the last state after a power failure, set `restore_from_flash: true` in `esp8266`.
+ESPHome writes the state to the flash memory at intervals of one minute. Thus a change in the last minute before a restart can be lost.
 
 The switch sends an ON or OFF telegram to the group address.
 The component does not wait for a confirmation from the bus.
 
 ### Double tap
 
-A double tap is two equal commands for the group address of the switch.
+A double tap is two equal commands for the group address of the switch, or two activations of a scene.
+Only commands (KNX GroupValueWrite) count. Read requests, replies and dimming steps do not count.
 These are the rules:
 
 - The time between the two commands must be more than 400 ms and less than 2500 ms.
@@ -258,6 +275,8 @@ Send the commands to `<prefix>/cmd/<command>`.
 
 CAUTION: The `send` command operates the devices on the bus. Make sure that it is safe before you use it.
 
+NOTE: The `send` command does not change the state of a switch. To operate a configured switch, use `<prefix>/switch/set/<address>`.
+
 ### Diagnostics data
 
 Example of `<prefix>/diag`:
@@ -322,6 +341,8 @@ The ESPHome log shows the telegrams:
 - At the start, the component asks the relays for the state of the switches. The Arduino firmware did not: it got the state only from the telegrams on the bus.
 - The component ignores the dimming steps (`89`, `88`) and the telegrams to physical addresses.
 - The component publishes the switch state only when the state changes. The Arduino firmware published it for each telegram.
+- ESPHome sends the MQTT state messages with the retain flag. The Arduino firmware did not.
+- The double tap counts only commands. The external client also counted read requests, replies and dimming steps as OFF.
 
 ## Tests
 
@@ -330,7 +351,7 @@ The ESPHome log shows the telegrams:
 The unit test examines the telegram logic and the double tap rules. It runs on the computer.
 
 ```sh
-g++ -std=c++17 -Wall -Wextra -o /tmp/test_telegram tests/test_telegram.cpp && /tmp/test_telegram
+g++ -std=c++17 -Wall -Wextra -Werror -o /tmp/test_telegram tests/test_telegram.cpp && /tmp/test_telegram
 ```
 
 ### Compile test
@@ -364,7 +385,10 @@ NOTE: The ESP must be able to connect to the broker. If the ESP is on a differen
    python3 tests/bench_test.py --port <serial port> --broker <broker address>
    ```
 
-The test takes approximately one minute. It shows `PASS` or `FAIL` for each step.
+The test takes approximately two minutes. It shows `PASS` or `FAIL` for each step.
+
+NOTE: Some USB serial adapters keep GPIO0 low. Then the module starts in flash mode after each power cycle.
+To start the firmware without a power cycle, use `python3 -m esptool --port <serial port> --before no-reset --after soft-reset flash-id`.
 
 ## License
 
