@@ -86,3 +86,6 @@ knxgate:
   scenes:
     - name: "Coming out"
       address: "0F01"
+      # Optional: two activations of the scene
+      double_tap:
+        name: "Coming out double"
