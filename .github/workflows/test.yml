@@ -1,0 +1,40 @@
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit test
+        run: g++ -std=c++17 -Wall -Wextra -Werror -o /tmp/test_telegram tests/test_telegram.cpp && /tmp/test_telegram
+
+      - name: Install ESPHome
+        run: pip install esphome
+
+      - name: Make the test secrets
+        run: |
+          cat > secrets.yaml <<EOF
+          wifi_ssid: "test"
+          wifi_password: "testtest"
+          ap_password: "testtest"
+          api_encryption_key: "$(openssl rand -base64 32)"
+          mqtt_broker: 192.168.1.10
+          EOF
+          ln -s ../secrets.yaml tests/secrets.yaml
+
+      - name: Compile the example configuration with the components of this commit
+        run: |
+          sed -i 's|github://lorenzo-deluca/EspKNXMQTT|components|' knxgate_configuration.yaml
+          esphome compile knxgate_configuration.yaml
+
+      - name: Compile the bench test configuration
+        run: esphome compile tests/bench.yaml

@@ -1,0 +1,73 @@
+# Configuration for the bench test. Refer to tests/bench_test.py and to README.md.
+#
+# The MQTT topics start with "knxbench". A gateway that is in operation does not use these topics.
+# Give the address of the broker on the command line:
+#   esphome -s mqtt_broker <address> compile tests/bench.yaml
+# This file uses tests/secrets.yaml. Make a link to your secrets file:
+#   ln -s ../secrets.yaml tests/secrets.yaml
+
+substitutions:
+  mqtt_broker: 127.0.0.1
+  mqtt_port: "1883"
+
+esphome:
+  name: knxgate-bench
+
+esp8266:
+  board: esp01_1m
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+logger:
+  baud_rate: 0
+
+# reboot_timeout: 0s. A restart during the test gives incorrect results.
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret api_encryption_key
+
+ota:
+  - platform: esphome
+    encryption:
+
+mqtt:
+  broker: ${mqtt_broker}
+  port: ${mqtt_port}
+  topic_prefix: knxbench
+  discovery: false
+  reboot_timeout: 0s
+
+uart:
+  tx_pin: GPIO1
+  rx_pin: GPIO3
+  baud_rate: 115200
+
+knxgate:
+
+button:
+  - platform: restart
+    name: "Restart"
+
+switch:
+  - platform: knxgate
+    name: "Bench switch"
+    address: "0B25"
+
+binary_sensor:
+  - platform: knxgate
+    name: "Bench double tap ON"
+    address: "0B25"
+    double_tap: ON
+  - platform: knxgate
+    name: "Bench double tap OFF"
+    address: "0B25"
+    double_tap: OFF
