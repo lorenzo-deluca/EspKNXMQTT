@@ -25,13 +25,15 @@ static const uint32_t BYTE_GAP_US = 100;
 static const size_t MAX_QUEUE = 32;
 static const size_t MAX_REPLY = 32;
 static const size_t MAX_UNKNOWN = 16;
-// Polls between two reads at start, to collect the replies before the next read
+// Polls between two state queries at start, to collect the reply before the next query
 static const uint32_t POLLS_PER_READ = 3;
 
-static const char *value_text(uint8_t apci_value) {
-  if ((apci_value & APCI_MASK) == APCI_READ)
+static const char *value_text(const Telegram &telegram) {
+  if (telegram.kind != Telegram::SWITCH)
+    return "scene or other";
+  if (telegram.apci == APCI_READ)
     return "READ";
-  return (apci_value & 0x01) ? "ON" : "OFF";
+  return telegram.on ? "ON" : "OFF";
 }
 
 // query, LED low-frequency ("@" then 0xF0), hex mode, clear @A and @B filters, filter ACKs, "@c", clear buffer
@@ -85,17 +87,20 @@ void KNXGate::update() {
     this->handle_reply_(reply, len);
 
   if (!this->queue_.empty()) {
-    Command command = this->queue_.front();
+    const Command command = this->queue_.front();
     this->queue_.erase(this->queue_.begin());
-    // "@W", length, telegram. The Arduino firmware also sent one trailing 0x00 (its loop ran one byte
-    // too far); kept until it is checked on hardware whether the gate needs it.
-    uint8_t out[3 + SWITCH_TELEGRAM_SIZE + 1] = {'@', 'W', SWITCH_TELEGRAM_SIZE};
-    build_group_telegram(command.address, command.apci_value, out + 3);
-    this->write_spaced_(out, sizeof(out));
+    // "@W", length, frame. The Arduino firmware also sent one trailing 0x00 (its loop ran one byte
+    // too far); kept because that is what works on the hardware.
+    uint8_t out[3 + MAX_FRAME + 1] = {'@', 'W', command.len};
+    memcpy(out + 3, command.frame, command.len);
+    out[3 + command.len] = 0x00;
+    this->write_spaced_(out, command.len + 4);
     this->sent_++;
-    ESP_LOGD(TAG, "TX >> %04X %s", command.address, value_text(command.apci_value));
+    char hex[format_hex_pretty_size(MAX_FRAME)];
+    format_hex_pretty_to(hex, sizeof(hex), command.frame, command.len, ' ');
+    ESP_LOGD(TAG, "TX >> [%s]", hex);
 #ifdef USE_MQTT
-    this->trace_("TX >>", out + 3, SWITCH_TELEGRAM_SIZE);
+    this->trace_("TX >>", command.frame, command.len);
 #endif
     return;
   }
@@ -107,16 +112,13 @@ void KNXGate::update() {
   this->write_spaced_(reinterpret_cast<const uint8_t *>("@r"), 2);
 }
 
-// Queues a read for the next configured address that is not read yet. One per call, so that the replies
-// come between polls and a large configuration cannot fill the queue.
+// Queues the state query of the next entity that has a relay. One per call, so that the replies come
+// between polls and a large configuration cannot fill the queue.
 void KNXGate::read_next_state_() {
   while (this->read_index_ < this->listeners_.size()) {
-    const uint16_t address = this->listeners_[this->read_index_++]->get_address();
-    bool already_read = false;
-    for (size_t i = 0; i + 1 < this->read_index_; i++)
-      already_read |= this->listeners_[i]->get_address() == address;
-    if (!already_read) {
-      this->send_read(address);
+    const KNXGateListener *listener = this->listeners_[this->read_index_++];
+    if (listener->get_state_device() != 0) {
+      this->send_state_read(listener->get_state_device(), listener->get_state_index());
       return;
     }
   }
@@ -140,15 +142,17 @@ void KNXGate::handle_reply_(const uint8_t *data, size_t len) {
 
   bool known = false;
   for (auto *listener : this->listeners_) {
-    if (listener->get_address() == telegram.address) {
+    if (listener->matches(telegram)) {
       known = true;
       listener->on_telegram(telegram);
     }
   }
-  // Replaces the runtime discovery of the Arduino firmware: copy these addresses into the YAML.
-  if (!known) {
-    ESP_LOGI(TAG, "Unconfigured group address %04X: %s", telegram.address,
-             telegram.group_switch ? value_text(telegram.apci | telegram.on) : "scene or other");
+  if (telegram.kind == Telegram::RELAY_STATE) {
+    ESP_LOGI(TAG, "Relay %04X index %03X is %s%s", telegram.address, telegram.index, ONOFF(telegram.on),
+             known ? "" : " (no switch has this state_device and state_index)");
+  } else if (!known && telegram.group) {
+    // Replaces the runtime discovery of the Arduino firmware: copy these addresses into the YAML.
+    ESP_LOGI(TAG, "Unconfigured group address %04X: %s", telegram.address, value_text(telegram));
     this->remember_unknown_(telegram.address);
   }
 }
@@ -162,13 +166,33 @@ void KNXGate::remember_unknown_(uint16_t address) {
     this->unknown_.push_back(address);
 }
 
-bool KNXGate::queue_telegram_(uint16_t address, uint8_t apci_value) {
+bool KNXGate::send_switch(uint16_t address, bool on) {
+  uint8_t frame[SWITCH_TELEGRAM_SIZE];
+  build_switch_telegram(address, on, frame);
+  return this->queue_frame_(frame, sizeof(frame));
+}
+
+bool KNXGate::send_group_read(uint16_t address) {
+  uint8_t frame[SWITCH_TELEGRAM_SIZE];
+  build_group_telegram(address, APCI_READ, frame);
+  return this->queue_frame_(frame, sizeof(frame));
+}
+
+bool KNXGate::send_state_read(uint16_t device, uint16_t index) {
+  uint8_t frame[STATE_READ_SIZE];
+  build_state_read(SOURCE_ADDRESS, device, index, frame);
+  return this->queue_frame_(frame, sizeof(frame));
+}
+
+bool KNXGate::queue_frame_(const uint8_t *frame, size_t len) {
   if (this->queue_.size() >= MAX_QUEUE) {
     this->dropped_++;
-    ESP_LOGW(TAG, "Command queue full, dropping %04X %s", address, value_text(apci_value));
+    ESP_LOGW(TAG, "Command queue full, dropping a telegram to %02X%02X", frame[3], frame[4]);
     return false;
   }
-  this->queue_.push_back({address, apci_value});
+  Command command{uint8_t(len), {}};
+  memcpy(command.frame, frame, len);
+  this->queue_.push_back(command);
   return true;
 }
 
@@ -185,32 +209,37 @@ static bool parse_address(const char *text, uint16_t *address) {
   return true;
 }
 
-// <prefix>/cmd/bus_trace ON|OFF, <prefix>/cmd/send/<address> ON|OFF, <prefix>/cmd/read/<address>,
-// <prefix>/cmd/diag (any payload)
+// <prefix>/cmd/bus_trace ON|OFF, <prefix>/cmd/send/<group> ON|OFF, <prefix>/cmd/read/<group>,
+// <prefix>/cmd/state/<device> <index in hex>, <prefix>/cmd/diag (any payload)
 void KNXGate::on_mqtt_command_(const std::string &topic, const std::string &payload) {
   const std::string base = mqtt::global_mqtt_client->get_topic_prefix() + "/cmd/";
   if (topic.compare(0, base.size(), base) != 0)
     return;
   const std::string command = topic.substr(base.size());
   const ParseOnOffState state = parse_on_off(payload.c_str());
-  uint16_t address;
+  const bool on_off = state == PARSE_ON || state == PARSE_OFF;
+  const size_t slash = command.find('/');
+  const std::string action = command.substr(0, slash);
+  uint16_t address = 0;
+  const bool has_address = slash != std::string::npos && parse_address(command.c_str() + slash + 1, &address);
+  char *end = nullptr;
+  const unsigned long index = strtoul(payload.c_str(), &end, 16);
+  const bool has_index = !payload.empty() && *end == '\0' && index <= 0xFFF;
 
   if (command == "diag") {
     this->publish_diagnostics_();
-  } else if (command == "bus_trace" && (state == PARSE_ON || state == PARSE_OFF)) {
+  } else if (command == "bus_trace" && on_off) {
     this->bus_trace_ = state == PARSE_ON;
     ESP_LOGI(TAG, "Bus trace %s", ONOFF(this->bus_trace_));
-  } else if (command.size() == 9 && command[4] == '/' && parse_address(command.c_str() + 5, &address)) {
-    const std::string action = command.substr(0, 4);
-    if (action == "read") {
-      ESP_LOGI(TAG, "MQTT command: read %04X", address);
-      this->send_read(address);
-    } else if (action == "send" && (state == PARSE_ON || state == PARSE_OFF)) {
-      ESP_LOGI(TAG, "MQTT command: send %04X %s", address, ONOFF(state == PARSE_ON));
-      this->send_switch(address, state == PARSE_ON);
-    } else {
-      ESP_LOGW(TAG, "Unknown MQTT command '%s' with payload '%s'", command.c_str(), payload.c_str());
-    }
+  } else if (action == "send" && has_address && on_off) {
+    ESP_LOGI(TAG, "MQTT command: send %04X %s", address, ONOFF(state == PARSE_ON));
+    this->send_switch(address, state == PARSE_ON);
+  } else if (action == "read" && has_address) {
+    ESP_LOGI(TAG, "MQTT command: group read %04X", address);
+    this->send_group_read(address);
+  } else if (action == "state" && has_address && has_index) {
+    ESP_LOGI(TAG, "MQTT command: state of relay %04X index %03X", address, (unsigned) index);
+    this->send_state_read(address, index);
   } else {
     ESP_LOGW(TAG, "Unknown MQTT command '%s' with payload '%s'", command.c_str(), payload.c_str());
   }

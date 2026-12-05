@@ -21,13 +21,14 @@ NOTE: The serial timing comes from the Arduino firmware. It is not yet confirmed
 
 - Each ON/OFF group address is a switch in Home Assistant.
 - The component reads the telegrams on the bus and updates the state of the switches.
-- At the start, the component asks the bus for the state of each configured group address.
+- At the start, the component asks the relays for their state (Vimar relay state query). Only for the switches that have `state_device` and `state_index`.
 - A binary sensor detects a double tap on a group address.
 - MQTT is optional. The topic layout is the same as the layout of the Arduino firmware. You set the start of the topics (the prefix).
 - MQTT diagnostic commands: bus trace, test telegrams, counters and a list of the unknown group addresses.
 - The ESPHome log shows the telegrams and the group addresses that are not in the configuration.
 
-Scenes, dimmers and shutters are not supported.
+Only ON/OFF group addresses are supported.
+Scenes, the dimming address of a dimmer and shutters are not supported. The component ignores their telegrams.
 
 ## Hardware
 
@@ -41,7 +42,7 @@ You need the ESPHome Device Builder add-on, version 2026.10.0 or later.
 
 1. In the ESPHome Device Builder, click **New device** and select **Empty configuration**.
 2. Copy the content of `knxgate_configuration.yaml` into the new configuration.
-3. Change `name` and `topic_prefix` in `substitutions`, if necessary.
+3. Change `name` in `esphome` and `topic_prefix` in `mqtt`, if necessary.
 4. Add the keys in the table below to the secrets (**Secrets** in the top right corner).
 5. Change the list of switches. Refer to [Group addresses](#group-addresses).
 6. Click **Install**.
@@ -114,15 +115,13 @@ If you do not, the log goes to the KNXgate and causes incorrect commands.
 | Option | Necessary | Description |
 | --- | --- | --- |
 | `update_interval` | No | Time between two read commands. The default value is `120ms`. |
-| `read_on_start` | No | `true` (default): at the start, send a read request (KNX GroupValueRead) for each configured group address. The reply sets the state of the switch. |
+| `read_on_start` | No | `true` (default): at the start, send a state query to the relay of each switch that has `state_device` and `state_index`. The reply sets the state of the switch. |
 
-The component sends one read request for each group address. There are three read commands to the KNXgate between two read requests.
+The component sends one state query for each switch with a relay. There are three read commands to the KNXgate between two queries.
+A switch without `state_device` stays unknown until a telegram for its group address comes from the bus.
 
-NOTE: Only actuators that reply to a read request give their state. If there is no reply, the state stays unknown until a telegram for the address comes from the bus.
-
-CAUTION: The Arduino firmware reads a reply with the value ON as OFF.
-If an Arduino gateway is on the same bus, its MQTT state can change to OFF when this component starts.
-To prevent this, set `read_on_start: false`.
+The state query is a Vimar property read to the physical address of the actuator (object 0, property 0xCA, one element).
+The actuator replies with the state of one relay. A read request to the group address does not give the state on a Vimar bus.
 
 ### MQTT prefix
 
@@ -155,6 +154,12 @@ switch:
 | Option | Necessary | Description |
 | --- | --- | --- |
 | `address` | Yes | Group address: four hexadecimal digits in quotation marks. |
+| `state_device` | No | Physical address of the actuator that drives the group, for example `"1006"` for 1.0.6. Four hexadecimal digits in quotation marks. |
+| `state_index` | With `state_device` | Index of the relay in the actuator, `0x000` to `0xFFF`, for example `0x009`. |
+
+To find `state_device` and `state_index`, use the bus trace while a configuration tool reads the relay state.
+The query is `B0 <source> <device> 05 03 D5 00 CA 1i ii <checksum>`. `<device>` is `state_device`. `i ii` is `state_index`.
+You can test the values with the `state` command. Refer to [Diagnostics](#diagnostics).
 
 You can also use all the options of an ESPHome switch.
 To use a different MQTT topic, set `state_topic` or `command_topic`.
@@ -224,7 +229,8 @@ Send the commands to `<prefix>/cmd/<command>`.
 | `<prefix>/cmd/diag` | Any | The gateway publishes the diagnostics on `<prefix>/diag`. |
 | `<prefix>/cmd/bus_trace` | `ON` or `OFF` | Starts or stops the bus trace on `<prefix>/bus`. |
 | `<prefix>/cmd/send/<address>` | `ON` or `OFF` | Sends an ON or OFF telegram to a group address. The address does not have to be in the configuration. |
-| `<prefix>/cmd/read/<address>` | Any | Sends a read request to a group address. Use the bus trace to see the reply. |
+| `<prefix>/cmd/read/<address>` | Any | Sends a KNX read request (GroupValueRead) to a group address. Use the bus trace to see if an actuator replies. Not tested on a Vimar bus. An Arduino gateway on the same bus shows OFF for the request and for the reply. |
+| `<prefix>/cmd/state/<device>` | Relay index in hexadecimal, for example `009` | Sends a state query to the relay. The log shows `Relay <device> index <index> is ON` or `OFF`. If a switch has the same `state_device` and `state_index`, its state changes. |
 | `<prefix>/button/restart/command` | `PRESS` | Restarts the gateway. This needs the `restart` button of the example configuration. |
 
 CAUTION: The `send` command operates the devices on the bus. Make sure that it is safe before you use it.
@@ -266,7 +272,8 @@ TX >> [B4100B0B25E100811E] len = 18
 
 - `RX` is a reply from the KNXgate. The first byte is the length of the telegram.
 - `TX` is a telegram that the gateway sends to the bus.
-- The last data byte before the checksum gives the type: `8x` is a command, `4x` is a reply to a read, `00` is a read request. The last bit is the value (1 = ON).
+- In a 9-byte group telegram, the last data byte before the checksum gives the type: `8x` is a command, `4x` is a reply to a read, `00` is a read request. The last bit is the value (1 = ON).
+- A relay state reply has 14 bytes: `B0 <device> <source> 66 03 D6 00 CA 1i ii <state> <checksum>`. `<state>` is `01` for ON.
 
 The bus trace is off after each restart.
 
@@ -276,8 +283,9 @@ The ESPHome log shows the telegrams:
 
 ```text
 [D][knxgate]: RX << [09 B4 10 0B 0B 25 E1 00 81 1E]
-[D][knxgate]: TX >> 0B25 ON
+[D][knxgate]: TX >> [B4 10 0B 0B 25 E1 00 81 1E]
 [I][knxgate]: Unconfigured group address 0C01: ON
+[I][knxgate]: Relay 1006 index 009 is ON
 ```
 
 ## Differences from the Arduino firmware
@@ -288,8 +296,8 @@ The ESPHome log shows the telegrams:
 - The component ignores a command payload that is not `ON` or `OFF`. The Arduino firmware used `OFF`.
 - The component ignores a telegram with an incorrect checksum.
 - The component detects the double tap. An external MQTT client is not necessary.
-- At the start, the component asks the bus for the state of the switches. The Arduino firmware did not.
-- The component reads the reply to a read request (KNX GroupValueResponse) correctly. The Arduino firmware read the value ON as OFF.
+- At the start, the component asks the relays for the state of the switches. The Arduino firmware did not: it got the state only from the telegrams on the bus.
+- The component ignores the dimming steps (`89`, `88`) and the telegrams to physical addresses.
 - The component publishes the switch state only when the state changes. The Arduino firmware published it for each telegram.
 
 ## Tests

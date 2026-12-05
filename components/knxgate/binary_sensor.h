@@ -18,8 +18,8 @@ class KNXGateDoubleTap : public binary_sensor::BinarySensor, public Component, p
   void setup() override { this->publish_initial_state(false); }
 
   void on_telegram(const Telegram &telegram) override {
-    // Only commands are taps: a reply to a read is not a press of a wall switch.
-    if (telegram.apci != APCI_WRITE || telegram.on != this->on_ || !this->detector_.tap(millis()))
+    // Only ON/OFF commands are taps: a reply to a read is not a press of a wall switch.
+    if (telegram.kind != Telegram::SWITCH || telegram.apci != APCI_WRITE || telegram.on != this->on_ || !this->detector_.tap(millis()))
       return;
     this->publish_state(true);
     this->set_timeout("off", DOUBLE_TAP_PULSE_MS, [this]() { this->publish_state(false); });

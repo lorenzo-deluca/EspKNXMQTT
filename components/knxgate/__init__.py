@@ -38,7 +38,7 @@ def group_address(value):
     # string_strict: without quotes YAML turns an address like 0125 into a number
     value = cv.string_strict(value).upper()
     if not re.fullmatch(r"[0-9A-F]{4}", value):
-        raise cv.Invalid('Group address must be 4 hex digits in quotes, e.g. "0B25"')
+        raise cv.Invalid('Address must be 4 hex digits in quotes, e.g. "0B25"')
     return value
 
 

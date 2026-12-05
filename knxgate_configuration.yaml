@@ -2,13 +2,8 @@
 # You can use this file in the ESPHome Device Builder of Home Assistant.
 # Put the !secret values in secrets.yaml. Refer to README.md for the necessary keys.
 
-substitutions:
-  name: knxgate
-  # Start of all the MQTT topics, for example knxgate/switch/state/0B25
-  topic_prefix: knxgate
-
 esphome:
-  name: ${name}
+  name: knxgate
   min_version: 2026.10.0
 
 esp8266:
@@ -42,7 +37,8 @@ ota:
 # Optional. Remove this block if you do not use MQTT.
 mqtt:
   broker: !secret mqtt_broker
-  topic_prefix: ${topic_prefix}
+  # Start of all the MQTT topics, for example knxgate/switch/state/0B25
+  topic_prefix: knxgate
   discovery: false # Home Assistant gets the entities through the API
 
 uart:
@@ -81,6 +77,9 @@ switch:
   - platform: knxgate
     name: "Kitchen light"
     address: "0B25"
+    # Optional: the relay that drives the group, to read its state at start
+    state_device: "1006"
+    state_index: 0x009
 
 binary_sensor:
   - platform: knxgate

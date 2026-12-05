@@ -36,10 +36,30 @@ def telegram(address, on, apci=0x80):
     The last byte is the checksum."""
     value = apci if apci == 0x00 else apci | (1 if on else 0)
     frame = bytearray([0xB4, 0x10, 0x0B, address >> 8, address & 0xFF, 0xE1, 0x00, value])
+    return with_checksum(frame)
+
+
+def with_checksum(frame):
     checksum = 0xFF
     for byte in frame:
         checksum ^= byte
     return bytes(frame) + bytes([checksum])
+
+
+# Relay of the bench switch (tests/bench.yaml: state_device, state_index)
+RELAY, RELAY_INDEX = 0x1006, 0x009
+
+
+def state_read(device, index):
+    """Vimar relay state query from the gateway."""
+    return with_checksum([0xB0, 0x10, 0x0B, device >> 8, device & 0xFF, 0x05, 0x03, 0xD5, 0x00, 0xCA,
+                          0x10 | (index >> 8), index & 0xFF])
+
+
+def relay_state(device, index, on):
+    """Reply of the relay to state_read."""
+    return with_checksum([0xB0, device >> 8, device & 0xFF, 0x10, 0x0B, 0x66, 0x03, 0xD6, 0x00, 0xCA,
+                          0x10 | (index >> 8), index & 0xFF, 1 if on else 0])
 
 
 class Gate:
@@ -176,12 +196,18 @@ def main():
     if not report("The ESP is connected to the broker", wait(lambda: mqtt.status() == "online", 90)):
         sys.exit("Stop: the ESP is not connected to the broker.")
 
-    # At start the ESP asks the state of 0B25 (3 entities, one address: one read only)
-    report("At start the ESP sends one read request for 0B25",
-           wait(lambda: [t for t, _ in gate.from_esp] == [telegram(ADDRESS, False, apci=0x00)], 15))
+    # At start the ESP asks the relay of 0B25 for its state (3 entities, only the switch has a relay)
+    report("At start the ESP sends one state query to relay 1006 index 009",
+           wait(lambda: [t for t, _ in gate.from_esp] == [state_read(RELAY, RELAY_INDEX)], 15))
     mark = mqtt.mark()
-    gate.send_raw(telegram(ADDRESS, False, apci=0x40))
-    report("Reply OFF to the read: the switch state is OFF", wait(lambda: mqtt.payloads(mark, STATE) == ["OFF"]))
+    gate.send_raw(relay_state(RELAY, RELAY_INDEX, True))
+    report("Relay state ON: the switch state is ON", wait(lambda: mqtt.payloads(mark, STATE) == ["ON"]))
+    mark = mqtt.mark()
+    gate.send_raw(relay_state(RELAY, 0x001, False))
+    time.sleep(1)
+    report("State of a different relay index: the switch does not change", mqtt.payloads(mark, STATE) == [])
+    gate.send_raw(relay_state(RELAY, RELAY_INDEX, False))
+    report("Relay state OFF: the switch state is OFF", wait(lambda: mqtt.payloads(mark, STATE) == ["OFF"]))
     mark = mqtt.mark()
     gate.send_raw(telegram(ADDRESS, True, apci=0x40))
     gate.send_raw(telegram(ADDRESS, True, apci=0x40))
@@ -270,6 +296,11 @@ def main():
     sent = wait(lambda: len(gate.from_esp) > count)
     report("Command read/0C03: the ESP sends a read request", sent and gate.from_esp[count][0] == telegram(0x0C03, False, apci=0x00))
 
+    count = len(gate.from_esp)
+    mqtt.publish(f"{PREFIX}/cmd/state/1008", "001")
+    sent = wait(lambda: len(gate.from_esp) > count)
+    report("Command state/1008 001: the ESP sends a state query", sent and gate.from_esp[count][0] == state_read(0x1008, 0x001))
+
     bad = bytearray(telegram(ADDRESS, True))
     bad[-1] ^= 0xFF
     gate.send_raw(bytes(bad))
@@ -287,7 +318,7 @@ def main():
     report("Command diag: the ESP publishes the diagnostics", passed)
     report("Diagnostics: gate ready, 3 entities, polls and telegrams counted",
            diag.get("gate_ready") is True and diag.get("entities") == 3 and diag.get("polls", 0) > 0
-           and diag.get("telegrams", 0) >= 10 and diag.get("sent", 0) >= 5)
+           and diag.get("telegrams", 0) >= 10 and diag.get("sent", 0) >= 6)
     report("Diagnostics: the telegram with an incorrect checksum is counted", diag.get("invalid", 0) >= 1)
     report("Diagnostics: the unknown address 0C01 is in the list", "0C01" in diag.get("unknown", []))
 
