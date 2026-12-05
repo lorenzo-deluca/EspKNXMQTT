@@ -52,8 +52,6 @@ output:
     id: knxgate_gpio0
     pin: GPIO0
 
-knxgate:
-
 button:
   - platform: restart
     name: "Restart"
@@ -73,20 +71,18 @@ text_sensor:
 
 # A group address has four hexadecimal digits. Always put it in quotation marks.
 # To find the addresses, refer to README.md, section "Group addresses".
-switch:
-  - platform: knxgate
-    name: "Kitchen light"
-    address: "0B25"
-    # Optional: the relay that drives the group, to read its state at start
-    state_device: "1006"
-    state_index: 0x009
-
-binary_sensor:
-  - platform: knxgate
-    name: "Kitchen light double tap ON"
-    address: "0B25"
-    double_tap: ON
-  - platform: knxgate
-    name: "Kitchen light double tap OFF"
-    address: "0B25"
-    double_tap: OFF
+knxgate:
+  switches:
+    - name: "Kitchen light"
+      address: "0B25"
+      # Optional: the relay that drives the group, to read its state at start
+      state_device: "1006"
+      state_index: 0x009
+      # Optional: double tap sensors
+      double_tap_on:
+        name: "Kitchen light double tap ON"
+      double_tap_off:
+        name: "Kitchen light double tap OFF"
+  scenes:
+    - name: "Coming out"
+      address: "0F01"

@@ -29,8 +29,10 @@ static const size_t MAX_UNKNOWN = 16;
 static const uint32_t POLLS_PER_READ = 3;
 
 static const char *value_text(const Telegram &telegram) {
+  if (telegram.kind == Telegram::SCENE)
+    return "scene";
   if (telegram.kind != Telegram::SWITCH)
-    return "scene or other";
+    return "other";
   if (telegram.apci == APCI_READ)
     return "READ";
   return telegram.on ? "ON" : "OFF";

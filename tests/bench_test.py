@@ -25,6 +25,7 @@ STATE = "knxbench/switch/state/0B25"
 SET = "knxbench/switch/set/0B25"
 DOUBLE_ON = "knxbench/double/D_0B25_ON"
 DOUBLE_OFF = "knxbench/double/D_0B25_OFF"
+SCENE = "knxbench/switch/state/0F01"
 STATUS = "knxbench/status"
 LOG = "knxbench/debug"
 DIAG = "knxbench/diag"
@@ -267,6 +268,15 @@ def main():
             print(f"      Sent: {gate.from_esp[count][0].hex(' ')} | bytes after the telegram: {gate.from_esp[count][1].hex(' ') or 'none'}")
 
     mark = mqtt.mark()
+    gate.send_raw(with_checksum([0xB4, 0x10, 0x0C, 0x0F, 0x01, 0xE2, 0x00, 0x80, 0x01]))
+    report("Scene 0F01 activation: the scene sensor goes ON, then OFF", wait(lambda: mqtt.payloads(mark, SCENE) == ["ON", "OFF"]))
+    time.sleep(1)
+    mark = mqtt.mark()
+    gate.send_raw(with_checksum([0xB0, 0x10, 0x01, 0x0F, 0x01, 0xE2, 0x00, 0x80, 0xC1]))
+    time.sleep(1.5)
+    report("Scene 0F01 learn telegram: the scene sensor does not change", mqtt.payloads(mark, SCENE) == [])
+
+    mark = mqtt.mark()
     gate.send(UNKNOWN_ADDRESS, True)
     text = f"Unconfigured group address {UNKNOWN_ADDRESS:04X}"
     report(f'Telegram for an unknown address: the log shows "{text}"', wait(lambda: any(text in line for line in mqtt.payloads(mark, LOG))))
@@ -316,8 +326,8 @@ def main():
         passed, diag = False, {}
     print(f"      Diagnostics: {diag}")
     report("Command diag: the ESP publishes the diagnostics", passed)
-    report("Diagnostics: gate ready, 3 entities, polls and telegrams counted",
-           diag.get("gate_ready") is True and diag.get("entities") == 3 and diag.get("polls", 0) > 0
+    report("Diagnostics: gate ready, 4 entities, polls and telegrams counted",
+           diag.get("gate_ready") is True and diag.get("entities") == 4 and diag.get("polls", 0) > 0
            and diag.get("telegrams", 0) >= 10 and diag.get("sent", 0) >= 6)
     report("Diagnostics: the telegram with an incorrect checksum is counted", diag.get("invalid", 0) >= 1)
     report("Diagnostics: the unknown address 0C01 is in the list", "0C01" in diag.get("unknown", []))

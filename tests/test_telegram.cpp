@@ -43,9 +43,11 @@ int main() {
   assert(parse(reply({0xB4, 0x10, 0x16, 0x0B, 0x52, 0xE1, 0x00, 0x89, 0x7C}), &t));
   assert(t.kind == Telegram::OTHER && !t.has_state());
 
-  // Scene (2 data bytes)
+  // Scene activation (2 data bytes), and the learn telegram of a scene configuration
   assert(parse(reply({0xB4, 0x10, 0x0C, 0x0F, 0x01, 0xE2, 0x00, 0x80, 0x01, 0x3A}), &t));
-  assert(t.kind == Telegram::OTHER && t.group && t.address == 0x0F01);
+  assert(t.kind == Telegram::SCENE && t.group && t.address == 0x0F01 && !t.has_state());
+  assert(parse(reply({0xB0, 0x10, 0x01, 0x0F, 0x05, 0xE2, 0x00, 0x80, 0xC5, 0xF3}), &t));
+  assert(t.kind == Telegram::OTHER && t.address == 0x0F05);
 
   // LED configuration to device 1003: 9 bytes like a switch, but to a physical address
   assert(parse(reply({0xB4, 0x10, 0x01, 0x10, 0x03, 0x61, 0x03, 0x80, 0xAB}), &t));

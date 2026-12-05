@@ -60,8 +60,9 @@ inline void build_state_read(uint16_t source, uint16_t device, uint16_t index, u
 
 struct Telegram {
   enum Kind : uint8_t {
-    OTHER,        // valid frame of no interest (scene, dimming step, configuration, ...)
+    OTHER,        // valid frame of no interest (dimming step, scene learn, configuration, ...)
     SWITCH,       // 1-bit value on a group address: address, apci, on
+    SCENE,        // scene activation on a group address, e.g. B4 10 0C 0F 01 E2 00 80 01 3A
     RELAY_STATE,  // reply to build_state_read: address = actuator, index, on
   };
   Kind kind;
@@ -97,6 +98,10 @@ inline bool parse_reply(const uint8_t *reply, size_t len, Telegram *out) {
   // 1-bit value only: on a dimming-control address 0x89/0x88 are step commands, not ON/OFF
   if (out->group && frame_len == SWITCH_TELEGRAM_SIZE && frame[6] == 0x00 && (frame[7] & 0x3E) == 0) {
     out->kind = Telegram::SWITCH;
+  } else if (out->group && frame_len == 10 && frame[6] == 0x00 && frame[7] == APCI_WRITE &&
+             (frame[8] & 0x80) == 0) {
+    // Scene control: bit 7 of the data byte set is "learn" (store the scene), not an activation
+    out->kind = Telegram::SCENE;
   } else if (!out->group && frame_len == 14 && (frame[6] & 0x03) == 0x03 && frame[7] == 0xD6 && frame[8] == 0x00 &&
              frame[9] == 0xCA) {
     out->kind = Telegram::RELAY_STATE;

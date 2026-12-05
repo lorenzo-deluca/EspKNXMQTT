@@ -51,25 +51,20 @@ uart:
   rx_pin: GPIO3
   baud_rate: 115200
 
-knxgate:
-
 button:
   - platform: restart
     name: "Restart"
 
-switch:
-  - platform: knxgate
-    name: "Bench switch"
-    address: "0B25"
-    state_device: "1006"
-    state_index: 0x009
-
-binary_sensor:
-  - platform: knxgate
-    name: "Bench double tap ON"
-    address: "0B25"
-    double_tap: ON
-  - platform: knxgate
-    name: "Bench double tap OFF"
-    address: "0B25"
-    double_tap: OFF
+knxgate:
+  switches:
+    - name: "Bench switch"
+      address: "0B25"
+      state_device: "1006"
+      state_index: 0x009
+      double_tap_on:
+        name: "Bench double tap ON"
+      double_tap_off:
+        name: "Bench double tap OFF"
+  scenes:
+    - name: "Bench scene"
+      address: "0F01"

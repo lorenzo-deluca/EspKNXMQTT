@@ -23,12 +23,12 @@ NOTE: The serial timing comes from the Arduino firmware. It is not yet confirmed
 - The component reads the telegrams on the bus and updates the state of the switches.
 - At the start, the component asks the relays for their state (Vimar relay state query). Only for the switches that have `state_device` and `state_index`.
 - A binary sensor detects a double tap on a group address.
+- A binary sensor detects the activation of a scene.
 - MQTT is optional. The topic layout is the same as the layout of the Arduino firmware. You set the start of the topics (the prefix).
 - MQTT diagnostic commands: bus trace, test telegrams, counters and a list of the unknown group addresses.
 - The ESPHome log shows the telegrams and the group addresses that are not in the configuration.
 
-Only ON/OFF group addresses are supported.
-Scenes, the dimming address of a dimmer and shutters are not supported. The component ignores their telegrams.
+The component cannot send scenes. The dimming address of a dimmer and shutters are not supported. The component ignores their telegrams.
 
 ## Hardware
 
@@ -142,20 +142,36 @@ The Arduino gateway uses `knxhome`.
 WARNING: Do not connect two gateways with the same prefix to the same broker.
 The two gateways get the same commands.
 
-### Switch
+### Switches and scenes
+
+All the entities are lists in the `knxgate` block. You do not write `platform:` for each entity.
 
 ```yaml
-switch:
-  - platform: knxgate
-    name: "Kitchen light"
-    address: "0B25"
+knxgate:
+  switches:
+    - name: "Kitchen light"
+      address: "0B25"
+      state_device: "1006"
+      state_index: 0x009
+      double_tap_on:
+        name: "Kitchen light double tap ON"
+      double_tap_off:
+        name: "Kitchen light double tap OFF"
+  scenes:
+    - name: "Coming out"
+      address: "0F01"
 ```
+
+### Switch
 
 | Option | Necessary | Description |
 | --- | --- | --- |
+| `name` | Yes | Name of the switch in Home Assistant. |
 | `address` | Yes | Group address: four hexadecimal digits in quotation marks. |
 | `state_device` | No | Physical address of the actuator that drives the group, for example `"1006"` for 1.0.6. Four hexadecimal digits in quotation marks. |
 | `state_index` | With `state_device` | Index of the relay in the actuator, `0x000` to `0xFFF`, for example `0x009`. |
+| `double_tap_on` | No | Binary sensor for a double tap of the ON command. Give the options of an ESPHome binary sensor, for example `name`. |
+| `double_tap_off` | No | Binary sensor for a double tap of the OFF command. |
 
 To find `state_device` and `state_index`, use the bus trace while a configuration tool reads the relay state.
 The query is `B0 <source> <device> 05 03 D5 00 CA 1i ii <checksum>`. `<device>` is `state_device`. `i ii` is `state_index`.
@@ -167,27 +183,27 @@ To use a different MQTT topic, set `state_topic` or `command_topic`.
 The switch sends an ON or OFF telegram to the group address.
 The component does not wait for a confirmation from the bus.
 
-### Double tap sensor
+### Double tap
 
-```yaml
-binary_sensor:
-  - platform: knxgate
-    name: "Kitchen light double tap ON"
-    address: "0B25"
-    double_tap: ON
-```
-
-| Option | Necessary | Description |
-| --- | --- | --- |
-| `address` | Yes | Group address: four hexadecimal digits in quotation marks. |
-| `double_tap` | Yes | `ON` detects two ON commands. `OFF` detects two OFF commands. |
-
-A double tap is two equal commands for the same group address.
+A double tap is two equal commands for the group address of the switch.
 These are the rules:
 
 - The time between the two commands must be more than 400 ms and less than 2500 ms.
 - The component ignores a command that comes less than 300 ms after the first command.
 - When the component detects a double tap, the sensor is ON for 250 ms. Then it goes back to OFF.
+
+### Scene
+
+| Option | Necessary | Description |
+| --- | --- | --- |
+| `name` | Yes | Name of the binary sensor in Home Assistant. |
+| `address` | Yes | Group address of the scene, for example `"0F01"`. |
+
+You can also use all the options of an ESPHome binary sensor.
+
+When a scene on the address starts (telegram `E2 00 80 <scene>`), the sensor is ON for 250 ms. Then it goes back to OFF.
+The component ignores the telegram that stores a scene (bit 7 of `<scene>` is 1).
+The default MQTT topic is `<prefix>/switch/state/<address>`, the same as the Arduino firmware.
 
 ### Group addresses
 
@@ -215,6 +231,7 @@ The log also shows `Unconfigured group address` and the address for each of thes
 | `<prefix>/switch/state/<address>` | From the gateway | `ON` or `OFF` |
 | `<prefix>/double/D_<address>_ON` | From the gateway | `ON`, then `OFF` after 250 ms |
 | `<prefix>/double/D_<address>_OFF` | From the gateway | `ON`, then `OFF` after 250 ms |
+| `<prefix>/switch/state/<scene address>` | From the gateway | Scene sensor: `ON`, then `OFF` after 250 ms |
 | `<prefix>/status` | From the gateway | `online` or `offline` |
 | `<prefix>/debug` | From the gateway | ESPHome log |
 
@@ -248,7 +265,7 @@ Example of `<prefix>/diag`:
 | --- | --- |
 | `uptime_s` | Time since the start, in seconds |
 | `gate_ready` | `true` when the initialization of the KNXgate is complete (10 s after the start) |
-| `entities` | Number of switches and double tap sensors |
+| `entities` | Number of switches and binary sensors |
 | `polls` | Number of read commands (`@r`) sent to the KNXgate |
 | `rx_bytes` | Number of bytes received from the KNXgate. If this stays at 0, the KNXgate does not reply. |
 | `telegrams` | Number of correct telegrams received |
