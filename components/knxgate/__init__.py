@@ -25,10 +25,11 @@ CONF_STATE_DEVICE = "state_device"
 CONF_STATE_INDEX = "state_index"
 CONF_DOUBLE_TAP_ON = "double_tap_on"
 CONF_DOUBLE_TAP_OFF = "double_tap_off"
+CONF_DOUBLE_TAP = "double_tap"
 
 knxgate_ns = cg.esphome_ns.namespace("knxgate")
 KNXGate = knxgate_ns.class_("KNXGate", cg.PollingComponent, uart.UARTDevice)
-KNXGateSwitch = knxgate_ns.class_("KNXGateSwitch", switch.Switch)
+KNXGateSwitch = knxgate_ns.class_("KNXGateSwitch", switch.Switch, cg.Component)
 KNXGatePulse = knxgate_ns.class_("KNXGatePulse", binary_sensor.BinarySensor, cg.Component)
 
 
@@ -42,7 +43,9 @@ def knx_address(value):
 
 PULSE_SCHEMA = binary_sensor.binary_sensor_schema(KNXGatePulse).extend(cv.COMPONENT_SCHEMA)
 
-SWITCH_SCHEMA = switch.switch_schema(KNXGateSwitch).extend(
+# RESTORE_DEFAULT_OFF: after a restart the switch shows its last state until the relay query
+# or a telegram gives the real one. Nothing is sent to the bus.
+SWITCH_SCHEMA = switch.switch_schema(KNXGateSwitch, default_restore_mode="RESTORE_DEFAULT_OFF").extend(
     {
         cv.Required(CONF_ADDRESS): knx_address,
         # The relay that drives the group, for the state query at start (Vimar property read)
@@ -51,9 +54,15 @@ SWITCH_SCHEMA = switch.switch_schema(KNXGateSwitch).extend(
         cv.Optional(CONF_DOUBLE_TAP_ON): PULSE_SCHEMA,
         cv.Optional(CONF_DOUBLE_TAP_OFF): PULSE_SCHEMA,
     }
-)
+).extend(cv.COMPONENT_SCHEMA)
 
-SCENE_SCHEMA = PULSE_SCHEMA.extend({cv.Required(CONF_ADDRESS): knx_address})
+SCENE_SCHEMA = PULSE_SCHEMA.extend(
+    {
+        cv.Required(CONF_ADDRESS): knx_address,
+        # Two activations of the scene, 400..2500 ms apart
+        cv.Optional(CONF_DOUBLE_TAP): PULSE_SCHEMA,
+    }
+)
 
 CONFIG_SCHEMA = (
     cv.Schema(
@@ -80,13 +89,14 @@ def set_default_topic(config, key, suffix):
         config[key] = f"{CORE.config['mqtt'][CONF_TOPIC_PREFIX]}/{suffix}"
 
 
-async def new_pulse(hub, config, address, topic, on=True, scene=False):
+async def new_pulse(hub, config, address, topic, on=True, scene=False, double=False):
     set_default_topic(config, CONF_STATE_TOPIC, topic)
     var = await binary_sensor.new_binary_sensor(config)
     await cg.register_component(var, config)
     cg.add(var.set_address(int(address, 16)))
     cg.add(var.set_on(on))
     cg.add(var.set_scene(scene))
+    cg.add(var.set_double(double))
     cg.add(hub.register_listener(var))
 
 
@@ -101,6 +111,7 @@ async def to_code(config):
         set_default_topic(conf, CONF_STATE_TOPIC, f"switch/state/{address}")
         set_default_topic(conf, CONF_COMMAND_TOPIC, f"switch/set/{address}")
         sw = await switch.new_switch(conf)
+        await cg.register_component(sw, conf)
         cg.add(sw.set_parent(var))
         cg.add(sw.set_address(int(address, 16)))
         if CONF_STATE_DEVICE in conf:
@@ -108,11 +119,14 @@ async def to_code(config):
         cg.add(var.register_listener(sw))
         # Same topics the external double tap client (client.py) published
         if CONF_DOUBLE_TAP_ON in conf:
-            await new_pulse(var, conf[CONF_DOUBLE_TAP_ON], address, f"double/D_{address}_ON", on=True)
+            await new_pulse(var, conf[CONF_DOUBLE_TAP_ON], address, f"double/D_{address}_ON", on=True, double=True)
         if CONF_DOUBLE_TAP_OFF in conf:
-            await new_pulse(var, conf[CONF_DOUBLE_TAP_OFF], address, f"double/D_{address}_OFF", on=False)
+            await new_pulse(var, conf[CONF_DOUBLE_TAP_OFF], address, f"double/D_{address}_OFF", on=False, double=True)
 
     # The Arduino firmware published a scene as ON on the switch state topic
     for conf in config[CONF_SCENES]:
         address = conf[CONF_ADDRESS]
         await new_pulse(var, conf, address, f"switch/state/{address}", scene=True)
+        # client.py counted a scene telegram (data 80, not 81) as OFF: same topic
+        if CONF_DOUBLE_TAP in conf:
+            await new_pulse(var, conf[CONF_DOUBLE_TAP], address, f"double/D_{address}_OFF", scene=True, double=True)

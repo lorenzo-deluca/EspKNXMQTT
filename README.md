@@ -180,6 +180,11 @@ You can test the values with the `state` command. Refer to [Diagnostics](#diagno
 You can also use all the options of an ESPHome switch.
 To use a different MQTT topic, set `state_topic` or `command_topic`.
 
+After a restart, the switch shows its last state (`restore_mode`, default `RESTORE_DEFAULT_OFF`).
+The component does not send a telegram for this state. The relay state query or a telegram from the bus then gives the real state.
+On an ESP8266 the last state is kept in the RTC memory, which a power failure clears.
+To keep it after a power failure, set `restore_from_flash: true` in `esp8266`.
+
 The switch sends an ON or OFF telegram to the group address.
 The component does not wait for a confirmation from the bus.
 
@@ -198,6 +203,7 @@ These are the rules:
 | --- | --- | --- |
 | `name` | Yes | Name of the binary sensor in Home Assistant. |
 | `address` | Yes | Group address of the scene, for example `"0F01"`. |
+| `double_tap` | No | Binary sensor for two activations of the scene, with the double tap rules. The default MQTT topic is `<prefix>/double/D_<address>_OFF`, the topic of the external client (client.py). |
 
 You can also use all the options of an ESPHome binary sensor.
 
